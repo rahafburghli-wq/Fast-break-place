@@ -1,5 +1,18 @@
 {
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Fast Break + Fast Place",
   "type": "object",
-  "properties": {},
+  "properties": {
+    "hotkey": {
+      "title": "Toggle Hotkey",
+      "description": "Set one keyboard key to toggle Fast Break and Fast Place together. Accepted values: A-Z, F1-F12, SPACE, ENTER, ESC, or OFF. Requires a connected physical keyboard; use OFF to disable the hotkey.",
+      "type": "string",
+      "default": "OFF",
+      "minLength": 1,
+      "maxLength": 8,
+      "pattern": "^(OFF|NONE|[A-Za-z]|F([1-9]|1[0-2])|SPACE|ENTER|ESC)$"
+    }
+  },
+  "required": ["hotkey"],
   "additionalProperties": false
 }
