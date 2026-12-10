@@ -8,6 +8,8 @@
 #include <elf.h>
 
 #include <array>
+#include <algorithm>
+#include <string>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
