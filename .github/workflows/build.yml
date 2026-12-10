@@ -9,6 +9,7 @@ on:
       - main
       - release/v1.0.0
       - release/v1.0.1
+      - release/v1.0.2
     tags:
       - "v*"
   pull_request:
@@ -36,7 +37,7 @@ jobs:
       - name: Upload LeviPack artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Fast-Break-Place-1.26.70.03-arm64-v1.0.1
+          name: Fast-Break-Place-1.26.70.03-arm64-v1.0.2
           path: build-arm64-v8a/*.levipack
           if-no-files-found: error
       - name: Publish tagged GitHub Release
@@ -55,5 +56,19 @@ jobs:
             Fixes the module lifecycle registration so Fast Break and Fast Place appear as separate in-game Mod Menu toggles.
 
             Adds a Hotkey field to LeviLauncher Configure settings (default F6); the hotkey toggles both modules together.
+            Targets Minecraft Bedrock 1.26.70.03 / 1.26.70.3 on Android ARM64.
+          files: build-arm64-v8a/*.levipack
+
+      - name: Publish initial v1.0.2 GitHub Release
+        if: github.ref == 'refs/heads/release/v1.0.2'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.2
+          target_commitish: ${{ github.sha }}
+          name: Fast Break + Fast Place v1.0.2
+          body: |
+            Fixes the startup crash during Mod Menu module registration on LeviLauncher 1.7.3.
+            Rebuilt against the exact Preloader commit bundled with LeviLauncher v1.7.3 (cc08b40a31471d3e2dedb267f5f17b28da2b0604), matching the current ModuleInfo ABI.
+            Includes the v1.0.1 hotkey setting and Fast Break / Fast Place toggles.
             Targets Minecraft Bedrock 1.26.70.03 / 1.26.70.3 on Android ARM64.
           files: build-arm64-v8a/*.levipack
