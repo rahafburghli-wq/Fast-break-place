@@ -9,7 +9,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(MOD_ID "fast_break_place" CACHE STRING "LeviLauncher package directory")
 set(MOD_NAME "Fast Break + Fast Place" CACHE STRING "Mod display name")
 set(MOD_AUTHOR "rahafburghli-wq" CACHE STRING "Mod author")
-set(MOD_VERSION "1.0.1" CACHE STRING "Mod version")
+set(MOD_VERSION "1.0.2" CACHE STRING "Mod version")
 set(MOD_LIBRARY_NAME "fast_break_place" CACHE STRING "Native library name")
 # LeviLauncher supports wildcard version prefixes; this matches 1.26.70.03 and 1.26.70.3.
 set(MOD_MINECRAFT_VERSIONS "[\"1.26.70.*\"]" CACHE STRING "Supported Minecraft versions")
@@ -19,8 +19,7 @@ include(FetchContent)
 FetchContent_Declare(
     preloader_android
     GIT_REPOSITORY https://github.com/LiteLDev/preloader-android.git
-    GIT_TAG 0.2.2
-    SOURCE_SUBDIR cmake/preloader-sdk
+    GIT_TAG cc08b40a31471d3e2dedb267f5f17b28da2b0604
 )
 FetchContent_MakeAvailable(preloader_android)
 
