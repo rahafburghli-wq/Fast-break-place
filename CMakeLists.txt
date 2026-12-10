@@ -11,7 +11,8 @@ set(MOD_NAME "Fast Break + Fast Place" CACHE STRING "Mod display name")
 set(MOD_AUTHOR "rahafburghli-wq" CACHE STRING "Mod author")
 set(MOD_VERSION "1.0.0" CACHE STRING "Mod version")
 set(MOD_LIBRARY_NAME "fast_break_place" CACHE STRING "Native library name")
-set(MOD_MINECRAFT_VERSIONS "[\"1.26.70.03\"]" CACHE STRING "Supported Minecraft versions")
+# LeviLauncher supports wildcard version prefixes; this matches 1.26.70.03 and 1.26.70.3.
+set(MOD_MINECRAFT_VERSIONS "[\"1.26.70.*\"]" CACHE STRING "Supported Minecraft versions")
 set(MOD_ICON "" CACHE STRING "Optional package icon")
 
 include(FetchContent)
