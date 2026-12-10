@@ -1,17 +1,23 @@
 #include "FastActions.h"
 
 #include <pl/ModMenu.hpp>
+#include <pl/Input.hpp>
 #include <pl/memory/Hook.hpp>
 
 #include <link.h>
 #include <elf.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -61,6 +67,10 @@ using ContinueBuildFn = void (*)(void*, const BlockPos&, std::uint8_t, std::uint
 
 std::atomic_bool g_fastBreakEnabled{false};
 std::atomic_bool g_fastPlaceEnabled{false};
+std::atomic_bool g_modActive{false};
+std::atomic_bool g_hotkeyCallbackRegistered{false};
+std::atomic_bool g_hotkeyWasDown{false};
+std::atomic_int g_hotkeyCode{0};
 
 std::mutex g_hookMutex;
 pl::memory::HookHandle g_startDestroyHook;
@@ -88,6 +98,97 @@ struct LoadedImage {
     bool buildIdFound{};
     std::array<std::uint8_t, 20> buildId{};
 };
+
+std::string readConfiguredHotkey(const std::filesystem::path& path) {
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream) {
+        return "OFF";
+    }
+
+    const std::string text((std::istreambuf_iterator<char>(stream)),
+                           std::istreambuf_iterator<char>());
+    const auto keyPosition = text.find("\"hotkey\"");
+    if (keyPosition == std::string::npos) {
+        return "OFF";
+    }
+    const auto colon = text.find(':', keyPosition + 8);
+    if (colon == std::string::npos) {
+        return "OFF";
+    }
+    const auto quote = text.find('"', colon + 1);
+    if (quote == std::string::npos) {
+        return "OFF";
+    }
+    const auto endQuote = text.find('"', quote + 1);
+    if (endQuote == std::string::npos) {
+        return "OFF";
+    }
+
+    std::string value = text.substr(quote + 1, endQuote - quote - 1);
+    for (char& c : value) {
+        c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    }
+    return value.empty() ? "OFF" : value;
+}
+
+int androidKeyCodeFor(std::string_view key) {
+    if (key == "OFF" || key == "NONE") return 0;
+    if (key.size() == 1 && key[0] >= 'A' && key[0] <= 'Z') {
+        // Android KeyEvent.KEYCODE_A through KEYCODE_Z are 29 through 54.
+        return 29 + static_cast<int>(key[0] - 'A');
+    }
+    if (key.size() >= 2 && key[0] == 'F') {
+        int number = 0;
+        for (std::size_t i = 1; i < key.size(); ++i) {
+            if (key[i] < '0' || key[i] > '9') return 0;
+            number = number * 10 + (key[i] - '0');
+        }
+        if (number >= 1 && number <= 12) {
+            // Android KEYCODE_F1 through KEYCODE_F12 are 131 through 142.
+            return 130 + number;
+        }
+    }
+    if (key == "SPACE") return 62;
+    if (key == "ENTER") return 66;
+    if (key == "ESC") return 111;
+    return 0;
+}
+
+void registerHotkeyCallbackOnce() {
+    bool expected = false;
+    if (!g_hotkeyCallbackRegistered.compare_exchange_strong(expected, true)) {
+        return;
+    }
+
+    pl::input::registerKeyCallback([](const pl::input::KeyEvent& event) {
+        if (!g_modActive.load(std::memory_order_relaxed)) {
+            g_hotkeyWasDown.store(false, std::memory_order_relaxed);
+            return false;
+        }
+
+        const int configuredKey = g_hotkeyCode.load(std::memory_order_relaxed);
+        if (configuredKey == 0 || event.keyCode != configuredKey) {
+            return false;
+        }
+
+        if (!event.isKeyDown) {
+            g_hotkeyWasDown.store(false, std::memory_order_relaxed);
+            return true;
+        }
+
+        if (g_hotkeyWasDown.exchange(true, std::memory_order_relaxed)) {
+            return true;
+        }
+
+        // One hotkey controls both features together. Individual toggles remain
+        // available in the in-game Mod Menu.
+        const bool enable = !(g_fastBreakEnabled.load(std::memory_order_relaxed) ||
+                              g_fastPlaceEnabled.load(std::memory_order_relaxed));
+        pl::modmenu::setModuleEnabled("fast_break", enable);
+        pl::modmenu::setModuleEnabled("fast_place", enable);
+        return true;
+    });
+}
 
 bool readBuildId(const dl_phdr_info* info, LoadedImage& image) {
     for (std::size_t i = 0; i < info->dlpi_phnum; ++i) {
@@ -471,6 +572,37 @@ void resetHooks() {
     g_continueBuildTarget = 0;
 }
 
+void unregisterModules() {
+    pl::modmenu::unregisterModule("fast_break");
+    pl::modmenu::unregisterModule("fast_place");
+}
+
+bool registerModules() {
+    const bool breakRegistered = pl::modmenu::ModuleBuilder("fast_break", "Fast Break")
+        .modId("fast_break_place")
+        .description("Enables the Fast Break hook for Survival mode.")
+        .defaultEnabled(false)
+        .onToggle([](std::string_view, bool enabled) {
+            FastActionsMod::instance().toggleFastBreak(enabled);
+        })
+        .registerModule();
+
+    const bool placeRegistered = pl::modmenu::ModuleBuilder("fast_place", "Fast Place")
+        .modId("fast_break_place")
+        .description("Enables the Fast Place hook for Survival mode.")
+        .defaultEnabled(false)
+        .onToggle([](std::string_view, bool enabled) {
+            FastActionsMod::instance().toggleFastPlace(enabled);
+        })
+        .registerModule();
+
+    if (!breakRegistered || !placeRegistered) {
+        unregisterModules();
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 FastActionsMod& FastActionsMod::instance() {
@@ -480,49 +612,50 @@ FastActionsMod& FastActionsMod::instance() {
 
 bool FastActionsMod::load(pl::mod::ModContext& context) {
     g_logger = &context.logger();
+    const auto configFile = context.modRootPath() / "config.json";
+    const std::string hotkey = readConfiguredHotkey(configFile);
+    const int keyCode = androidKeyCodeFor(hotkey);
+    g_hotkeyCode.store(keyCode, std::memory_order_relaxed);
 
-    const bool breakRegistered = pl::modmenu::ModuleBuilder("fast_break", "Fast Break")
-        .modId("fast_break_place")
-        .description("Removes the local mining selection delay and post-break cooldown in Survival mode.")
-        .defaultEnabled(false)
-        .onToggle([](std::string_view, bool enabled) {
-            FastActionsMod::instance().toggleFastBreak(enabled);
-        })
-        .registerModule();
-
-    const bool placeRegistered = pl::modmenu::ModuleBuilder("fast_place", "Fast Place")
-        .modId("fast_break_place")
-        .description("Clears the local GameMode build timestamp so native held-place actions are not held back by the client build delay.")
-        .defaultEnabled(false)
-        .onToggle([](std::string_view, bool enabled) {
-            FastActionsMod::instance().toggleFastPlace(enabled);
-        })
-        .registerModule();
-
-    if (!breakRegistered || !placeRegistered) {
-        context.logger().error("Could not register Fast Break / Fast Place modules.");
-        return false;
+    if (keyCode == 0 && hotkey != "OFF" && hotkey != "NONE") {
+        context.logger().warn("Unknown hotkey '{}'. Use A-Z, F1-F12, SPACE, ENTER, ESC, or OFF.", hotkey);
+    } else if (keyCode != 0) {
+        context.logger().info("Global toggle hotkey configured: {} (Android key code {}).", hotkey, keyCode);
     }
-
-    context.logger().info("Fast Break + Fast Place loaded. Both features start disabled.");
     return true;
 }
 
-bool FastActionsMod::enable(pl::mod::ModContext&) {
+bool FastActionsMod::enable(pl::mod::ModContext& context) {
+    g_logger = &context.logger();
+    g_modActive.store(true, std::memory_order_relaxed);
+    registerHotkeyCallbackOnce();
+
+    if (!registerModules()) {
+        g_modActive.store(false, std::memory_order_relaxed);
+        context.logger().error("Could not register Fast Break / Fast Place modules in LeviLauncher Mod Menu.");
+        return false;
+    }
+
+    context.logger().info("Fast Break + Fast Place enabled. Open the in-game Mod Menu to switch either feature on.");
     return true;
 }
 
 bool FastActionsMod::disable(pl::mod::ModContext&) {
+    g_modActive.store(false, std::memory_order_relaxed);
+    g_hotkeyWasDown.store(false, std::memory_order_relaxed);
     g_fastBreakEnabled.store(false, std::memory_order_relaxed);
     g_fastPlaceEnabled.store(false, std::memory_order_relaxed);
+    unregisterModules();
+    resetHooks();
     return true;
 }
 
 bool FastActionsMod::unload(pl::mod::ModContext&) {
+    g_modActive.store(false, std::memory_order_relaxed);
+    g_hotkeyWasDown.store(false, std::memory_order_relaxed);
     g_fastBreakEnabled.store(false, std::memory_order_relaxed);
     g_fastPlaceEnabled.store(false, std::memory_order_relaxed);
-    pl::modmenu::unregisterModule("fast_break");
-    pl::modmenu::unregisterModule("fast_place");
+    unregisterModules();
     resetHooks();
     g_logger = nullptr;
     return true;
