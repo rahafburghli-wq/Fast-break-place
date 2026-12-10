@@ -1,5 +1,16 @@
 {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Fast Break + Fast Place",
+  "description": "Settings for the Fast Break and Fast Place LeviLauncher mod.",
   "type": "object",
-  "properties": {},
+  "properties": {
+    "hotkey": {
+      "type": "string",
+      "title": "Hotkey",
+      "description": "Keyboard shortcut to toggle both features. Supported: A-Z, 0-9, F1-F12, SPACE, TAB, ENTER, ESC, BACKSPACE. Set to NONE to disable the shortcut. Default: F6.",
+      "default": "F6"
+    }
+  },
+  "required": ["hotkey"],
   "additionalProperties": false
 }
