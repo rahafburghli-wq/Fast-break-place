@@ -71,6 +71,7 @@ struct GameModeOffsetLayout {
     std::uintptr_t messenger;                      // 0xc0
 };
 static_assert(offsetof(GameModeOffsetLayout, destroyBlockPos) == 0x10);
+static_assert(offsetof(GameModeOffsetLayout, destroyBlockFace) == 0x1c);
 static_assert(offsetof(GameModeOffsetLayout, oldDestroyProgress) == 0x20);
 static_assert(offsetof(GameModeOffsetLayout, destroyProgress) == 0x24);
 static_assert(offsetof(GameModeOffsetLayout, lastDestroyTime) == 0x28);
