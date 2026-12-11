@@ -80,6 +80,7 @@ static_assert(offsetof(GameModeOffsetLayout, buildingTickDelayMs) == 0xa8);
 static_assert(sizeof(GameModeOffsetLayout) == 0xc8);
 
 constexpr std::size_t kDestroyBlockPosOffset = offsetof(GameModeOffsetLayout, destroyBlockPos);
+constexpr std::size_t kDestroyBlockFaceOffset = offsetof(GameModeOffsetLayout, destroyBlockFace);
 constexpr std::size_t kOldDestroyProgressOffset = offsetof(GameModeOffsetLayout, oldDestroyProgress);
 constexpr std::size_t kDestroyProgressOffset = offsetof(GameModeOffsetLayout, destroyProgress);
 constexpr std::size_t kLastDestroyTimeOffset = offsetof(GameModeOffsetLayout, lastDestroyTime);
@@ -440,6 +441,7 @@ bool continueDestroyDetour(void* gameMode, const BlockPos& pos,
         // The native destroy routine still performs block/tool/item handling.
         constexpr float completedProgress = 1.0f;
         std::memcpy(bytes + kDestroyBlockPosOffset, &pos, sizeof(pos));
+        std::memcpy(bytes + kDestroyBlockFaceOffset, &face, sizeof(face));
         std::memcpy(bytes + kOldDestroyProgressOffset, &completedProgress,
                     sizeof(completedProgress));
         std::memcpy(bytes + kDestroyProgressOffset, &completedProgress,
