@@ -11,6 +11,7 @@ on:
       - release/v1.0.1
       - release/v1.0.2
       - release/v1.0.3
+      - release/v1.0.4
     tags:
       - "v*"
   pull_request:
@@ -38,7 +39,7 @@ jobs:
       - name: Upload LeviPack artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Fast-Break-Place-1.26.70.03-arm64-v1.0.3
+          name: Fast-Break-Place-1.26.70.03-arm64-v1.0.4
           path: build-arm64-v8a/*.levipack
           if-no-files-found: error
       - name: Publish tagged GitHub Release
@@ -83,3 +84,13 @@ jobs:
             --title 'Fast Break + Fast Place v1.0.3' \
             --target "$GITHUB_SHA" \
             --notes 'Fixes the actual client-side mining and placement delay paths. Fast Break resets GameMode::mLastDestroyTime during native mining updates; Fast Place clears GameMode::buildingTickDelay and passes a zero build-delay scale to continueBuildBlock. Exact-build checks remain enabled. Android ARM64; Minecraft Bedrock 1.26.70.*. Server-authoritative multiplayer worlds can still enforce server-side break and placement timing.'
+
+      - name: Publish v1.0.4 GitHub Release
+        if: github.ref == 'refs/heads/release/v1.0.4'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v1.0.4 build-arm64-v8a/*.levipack \
+            --title 'Fast Break + Fast Place v1.0.4' \
+            --target "$GITHUB_SHA" \
+            --notes 'Fast Break now sets the native GameMode mining progress accumulator to its completion threshold and clears the documented Survival post-break delay. Fast Place continues to clear the documented buildingTickDelay and last-build timestamp and uses a zero buildDelayScale. Targets Android ARM64 Minecraft Bedrock 1.26.70.03. IMPORTANT: server-authoritative block breaking can reject client-side faster predictions; this cannot override remote server timing.'
