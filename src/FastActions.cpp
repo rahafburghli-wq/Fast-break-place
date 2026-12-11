@@ -45,12 +45,50 @@ constexpr std::size_t kContinueDestroySlot = 4;
 constexpr std::size_t kBuildBlockSlot = 7;
 constexpr std::size_t kContinueBuildSlot = 8;
 
-constexpr std::size_t kDestroyBlockPosOffset = 0x10;
-constexpr std::size_t kOldDestroyProgressOffset = 0x20;
-constexpr std::size_t kLastDestroyTimeOffset = 0x28;
-constexpr std::size_t kLastBuildTimeOffset = 0x88;
-constexpr std::size_t kNoDestroyUntilOffset = 0x90;
-constexpr std::size_t kBuildingTickDelayOffset = 0xa8;
+// 1.26.70 ARM64 SurvivalMode/GameMode member layout derived from the
+// corresponding LeviLamina GameMode.h declaration and 64-bit ABI alignment.
+struct GameModeOffsetLayout {
+    std::uintptr_t vtable;                         // 0x00
+    std::uintptr_t player;                         // 0x08 (Player&)
+    BlockPos destroyBlockPos;                      // 0x10
+    std::uint8_t destroyBlockFace;                 // 0x1c
+    std::byte padding0[3];                         // 0x1d
+    float oldDestroyProgress;                      // 0x20
+    float destroyProgress;                         // 0x24
+    double lastDestroyTime;                        // 0x28
+    float distanceTravelled;                       // 0x30
+    Vec3 playerLastPosition;                       // 0x34
+    std::byte buildContext[64];                    // 0x40
+    float minPlayerSpeed;                          // 0x80
+    std::int32_t continueBreakBlockCount;          // 0x84
+    std::int64_t lastBuildTime;                    // 0x88
+    std::int64_t noDestroyUntil;                   // 0x90
+    std::int64_t noDestroySoundUntil;              // 0x98
+    std::int64_t creativeDestructionTickDelayMs;   // 0xa0
+    std::int64_t buildingTickDelayMs;              // 0xa8
+    std::int64_t destroySoundDelayMs;              // 0xb0
+    std::uintptr_t timer;                          // 0xb8
+    std::uintptr_t messenger;                      // 0xc0
+};
+static_assert(offsetof(GameModeOffsetLayout, destroyBlockPos) == 0x10);
+static_assert(offsetof(GameModeOffsetLayout, oldDestroyProgress) == 0x20);
+static_assert(offsetof(GameModeOffsetLayout, destroyProgress) == 0x24);
+static_assert(offsetof(GameModeOffsetLayout, lastDestroyTime) == 0x28);
+static_assert(offsetof(GameModeOffsetLayout, lastBuildTime) == 0x88);
+static_assert(offsetof(GameModeOffsetLayout, creativeDestructionTickDelayMs) == 0xa0);
+static_assert(offsetof(GameModeOffsetLayout, buildingTickDelayMs) == 0xa8);
+static_assert(sizeof(GameModeOffsetLayout) == 0xc8);
+
+constexpr std::size_t kDestroyBlockPosOffset = offsetof(GameModeOffsetLayout, destroyBlockPos);
+constexpr std::size_t kOldDestroyProgressOffset = offsetof(GameModeOffsetLayout, oldDestroyProgress);
+constexpr std::size_t kDestroyProgressOffset = offsetof(GameModeOffsetLayout, destroyProgress);
+constexpr std::size_t kLastDestroyTimeOffset = offsetof(GameModeOffsetLayout, lastDestroyTime);
+constexpr std::size_t kLastBuildTimeOffset = offsetof(GameModeOffsetLayout, lastBuildTime);
+constexpr std::size_t kNoDestroyUntilOffset = offsetof(GameModeOffsetLayout, noDestroyUntil);
+constexpr std::size_t kCreativeDestructionTickDelayOffset =
+    offsetof(GameModeOffsetLayout, creativeDestructionTickDelayMs);
+constexpr std::size_t kBuildingTickDelayOffset =
+    offsetof(GameModeOffsetLayout, buildingTickDelayMs);
 
 constexpr std::array<std::uint8_t, 20> kExpectedBuildId{
     0xc4, 0x9c, 0xfa, 0x3e, 0x05, 0x86, 0x91, 0x04, 0xc8, 0x91,
@@ -337,10 +375,18 @@ void clearFastBreakTimers(void* gameMode) {
     if (!gameMode) {
         return;
     }
+    auto* bytes = static_cast<std::byte*>(gameMode);
     const double zeroDestroyTime = 0.0;
-    std::memcpy(static_cast<std::byte*>(gameMode) + kLastDestroyTimeOffset,
-                &zeroDestroyTime, sizeof(zeroDestroyTime));
+    const std::int64_t zeroDelayMilliseconds = 0;
+
+    std::memcpy(bytes + kLastDestroyTimeOffset, &zeroDestroyTime,
+                sizeof(zeroDestroyTime));
     clearNoDestroyUntil(gameMode);
+
+    // Mojang's Bedrock documentation identifies this as the 250 ms Survival
+    // delay between destroyed blocks. It is separate from mining progress.
+    std::memcpy(bytes + kCreativeDestructionTickDelayOffset,
+                &zeroDelayMilliseconds, sizeof(zeroDelayMilliseconds));
 }
 
 // The build delay is stored independently from the last-build timestamp.
@@ -389,19 +435,16 @@ bool continueDestroyDetour(void* gameMode, const BlockPos& pos,
     if (active && gameMode) {
         auto* bytes = static_cast<std::byte*>(gameMode);
 
-        // Force the next native mining calculation to see a very old destroy
-        // timestamp. The engine then advances mDestroyProgress using its own
-        // block/tool rules instead of waiting through the normal mining time.
-        const double zeroDestroyTime = 0.0;
-        std::memcpy(bytes + kLastDestroyTimeOffset, &zeroDestroyTime,
-                    sizeof(zeroDestroyTime));
-        clearNoDestroyUntil(gameMode);
-
-        float oldProgress = 0.0f;
-        std::memcpy(&oldProgress, bytes + kOldDestroyProgressOffset, sizeof(oldProgress));
-        if (oldProgress == 0.0f) {
-            std::memcpy(bytes + kDestroyBlockPosOffset, &pos, sizeof(pos));
-        }
+        // Keep the native GameMode target aligned with this continuation and
+        // set its actual progress accumulator to the completion threshold.
+        // The native destroy routine still performs block/tool/item handling.
+        constexpr float completedProgress = 1.0f;
+        std::memcpy(bytes + kDestroyBlockPosOffset, &pos, sizeof(pos));
+        std::memcpy(bytes + kOldDestroyProgressOffset, &completedProgress,
+                    sizeof(completedProgress));
+        std::memcpy(bytes + kDestroyProgressOffset, &completedProgress,
+                    sizeof(completedProgress));
+        clearFastBreakTimers(gameMode);
     }
 
     const bool result = g_originalContinueDestroy
@@ -656,7 +699,7 @@ bool FastActionsMod::enable(pl::mod::ModContext& context) {
 
     const bool breakRegistered = pl::modmenu::ModuleBuilder("fast_break", "Fast Break")
         .modId(context.id())
-        .description("Enables the Fast Break action in Survival mode.")
+        .description("Attempts immediate local Survival block breaking and removes the local post-break delay. Server-authoritative worlds may reject faster client predictions.")
         .defaultEnabled(false)
         .onToggle([](std::string_view, bool enabled) {
             FastActionsMod::instance().toggleFastBreak(enabled);
@@ -665,7 +708,7 @@ bool FastActionsMod::enable(pl::mod::ModContext& context) {
 
     const bool placeRegistered = pl::modmenu::ModuleBuilder("fast_place", "Fast Place")
         .modId(context.id())
-        .description("Enables the Fast Place action in Survival mode.")
+        .description("Removes the local progressive block-placement delay. Multiplayer servers may still rate-limit accepted placements.")
         .defaultEnabled(false)
         .onToggle([](std::string_view, bool enabled) {
             FastActionsMod::instance().toggleFastPlace(enabled);
