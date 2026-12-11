@@ -47,8 +47,10 @@ constexpr std::size_t kContinueBuildSlot = 8;
 
 constexpr std::size_t kDestroyBlockPosOffset = 0x10;
 constexpr std::size_t kOldDestroyProgressOffset = 0x20;
+constexpr std::size_t kLastDestroyTimeOffset = 0x28;
 constexpr std::size_t kLastBuildTimeOffset = 0x88;
 constexpr std::size_t kNoDestroyUntilOffset = 0x90;
+constexpr std::size_t kBuildingTickDelayOffset = 0xa8;
 
 constexpr std::array<std::uint8_t, 20> kExpectedBuildId{
     0xc4, 0x9c, 0xfa, 0x3e, 0x05, 0x86, 0x91, 0x04, 0xc8, 0x91,
@@ -67,6 +69,8 @@ using ContinueBuildFn = void (*)(void*, const BlockPos&, std::uint8_t, std::uint
 
 std::atomic_bool g_fastBreakEnabled{false};
 std::atomic_bool g_fastPlaceEnabled{false};
+std::atomic_bool g_loggedFastBreakUse{false};
+std::atomic_bool g_loggedFastPlaceUse{false};
 
 std::mutex g_hookMutex;
 pl::memory::HookHandle g_startDestroyHook;
@@ -322,9 +326,34 @@ void clearNoDestroyUntil(void* gameMode) {
     if (!gameMode) {
         return;
     }
-    const std::uint64_t epoch = 0;
+    const std::uint64_t zeroTimePoint = 0;
     std::memcpy(static_cast<std::byte*>(gameMode) + kNoDestroyUntilOffset,
-                &epoch, sizeof(epoch));
+                &zeroTimePoint, sizeof(zeroTimePoint));
+}
+
+// GameMode stores mining time as a double, separate from its post-break cooldown.
+// Resetting only mNoDestroyUntil removes the cooldown but does not advance mining.
+void clearFastBreakTimers(void* gameMode) {
+    if (!gameMode) {
+        return;
+    }
+    const double zeroDestroyTime = 0.0;
+    std::memcpy(static_cast<std::byte*>(gameMode) + kLastDestroyTimeOffset,
+                &zeroDestroyTime, sizeof(zeroDestroyTime));
+    clearNoDestroyUntil(gameMode);
+}
+
+// The build delay is stored independently from the last-build timestamp.
+void clearFastPlaceTimers(void* gameMode) {
+    if (!gameMode) {
+        return;
+    }
+    const std::uint64_t zeroTimePoint = 0;
+    const std::int64_t zeroDelayMilliseconds = 0;
+    auto* bytes = static_cast<std::byte*>(gameMode);
+    std::memcpy(bytes + kLastBuildTimeOffset, &zeroTimePoint, sizeof(zeroTimePoint));
+    std::memcpy(bytes + kBuildingTickDelayOffset, &zeroDelayMilliseconds,
+                sizeof(zeroDelayMilliseconds));
 }
 
 void armContinueDestroy(void* gameMode, const LoadedImage& image);
@@ -333,17 +362,22 @@ void armBuildHooks(void* gameMode, const LoadedImage& image);
 bool startDestroyDetour(void* gameMode, const BlockPos& pos,
                         std::uint8_t face, bool& hasDestroyedBlock) {
     LoadedImage image{};
-    if (g_fastBreakEnabled.load(std::memory_order_relaxed)) {
+    const bool active = g_fastBreakEnabled.load(std::memory_order_relaxed);
+    if (active) {
         dl_iterate_phdr(findMinecraftImage, &image);
         armContinueDestroy(gameMode, image);
+        clearFastBreakTimers(gameMode);
+        if (g_logger && !g_loggedFastBreakUse.exchange(true, std::memory_order_relaxed)) {
+            g_logger->info("Fast Break: mining-time bypass is active.");
+        }
     }
 
     const bool result = g_originalStartDestroy
         ? g_originalStartDestroy(gameMode, pos, face, hasDestroyedBlock)
         : false;
 
-    if (g_fastBreakEnabled.load(std::memory_order_relaxed)) {
-        clearNoDestroyUntil(gameMode);
+    if (active) {
+        clearFastBreakTimers(gameMode);
     }
     return result;
 }
@@ -354,6 +388,15 @@ bool continueDestroyDetour(void* gameMode, const BlockPos& pos,
     const bool active = g_fastBreakEnabled.load(std::memory_order_relaxed);
     if (active && gameMode) {
         auto* bytes = static_cast<std::byte*>(gameMode);
+
+        // Force the next native mining calculation to see a very old destroy
+        // timestamp. The engine then advances mDestroyProgress using its own
+        // block/tool rules instead of waiting through the normal mining time.
+        const double zeroDestroyTime = 0.0;
+        std::memcpy(bytes + kLastDestroyTimeOffset, &zeroDestroyTime,
+                    sizeof(zeroDestroyTime));
+        clearNoDestroyUntil(gameMode);
+
         float oldProgress = 0.0f;
         std::memcpy(&oldProgress, bytes + kOldDestroyProgressOffset, sizeof(oldProgress));
         if (oldProgress == 0.0f) {
@@ -366,7 +409,7 @@ bool continueDestroyDetour(void* gameMode, const BlockPos& pos,
         : false;
 
     if (active) {
-        clearNoDestroyUntil(gameMode);
+        clearFastBreakTimers(gameMode);
     }
     return result;
 }
@@ -377,6 +420,10 @@ void startBuildDetour(void* gameMode, const BlockPos& pos,
         LoadedImage image{};
         dl_iterate_phdr(findMinecraftImage, &image);
         armBuildHooks(gameMode, image);
+        clearFastPlaceTimers(gameMode);
+        if (g_logger && !g_loggedFastPlaceUse.exchange(true, std::memory_order_relaxed)) {
+            g_logger->info("Fast Place: build-delay bypass is active.");
+        }
     }
 
     if (g_originalStartBuild) {
@@ -387,10 +434,8 @@ void startBuildDetour(void* gameMode, const BlockPos& pos,
 bool buildBlockDetour(void* gameMode, const BlockPos& pos,
                       std::uint8_t face, std::uint8_t handSlot,
                       bool isSimTick) {
-    if (g_fastPlaceEnabled.load(std::memory_order_relaxed) && gameMode) {
-        const std::uint64_t epoch = 0;
-        std::memcpy(static_cast<std::byte*>(gameMode) + kLastBuildTimeOffset,
-                    &epoch, sizeof(epoch));
+    if (g_fastPlaceEnabled.load(std::memory_order_relaxed)) {
+        clearFastPlaceTimers(gameMode);
     }
 
     return g_originalBuildBlock
@@ -401,10 +446,13 @@ bool buildBlockDetour(void* gameMode, const BlockPos& pos,
 void continueBuildDetour(void* gameMode, const BlockPos& pos,
                          std::uint8_t face, std::uint8_t handSlot,
                          float buildDelayScale) {
-    if (g_fastPlaceEnabled.load(std::memory_order_relaxed) && gameMode) {
-        const std::uint64_t epoch = 0;
-        std::memcpy(static_cast<std::byte*>(gameMode) + kLastBuildTimeOffset,
-                    &epoch, sizeof(epoch));
+    const bool active = g_fastPlaceEnabled.load(std::memory_order_relaxed);
+    if (active) {
+        clearFastPlaceTimers(gameMode);
+        // continueBuildBlock forwards this scale into the native placement-delay
+        // calculation. Zero removes that local delay instead of merely clearing
+        // the timestamp after the decision has already been made.
+        buildDelayScale = 0.0f;
     }
 
     if (g_originalContinueBuild) {
